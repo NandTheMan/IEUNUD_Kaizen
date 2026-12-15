@@ -1,3 +1,4 @@
+import { BuzzerFlash } from "@/components/buzzer-flash";
 import { SessionProvider } from "@/components/session-provider";
 import { SocketProvider } from "@/components/socket-provider";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ export default function RootLayout({
     >
       <body className="h-screen flex flex-col bg-muted/50">
         <SocketProvider>
+          <BuzzerFlash />
           <SessionProvider>
             <Summary />
             {children}
