@@ -1,0 +1,10 @@
+packages:
+  - 'frontend'
+  - 'backend'
+
+allowBuilds:
+  sharp: true
+  unrs-resolver: true
+  '@prisma/engines': true
+  '@swc/core': true
+  prisma: true
