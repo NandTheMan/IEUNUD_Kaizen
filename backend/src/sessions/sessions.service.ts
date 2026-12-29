@@ -574,9 +574,9 @@ export class SessionsService {
 
     this.eventsGateway.broadcastKanbanUpdate();
 
-    // Kick off Buzzer 1 when the PPIC places the first order (idempotent — ignored if already RUNNING)
+    // Kick off Buzzer 1 when the PPIC places the first order (or recover from IDLE after server restart)
     const buzzerState = this.buzzerService.getBuzzerState(sessionId);
-    if (buzzerState.status === 'INITIALIZED') {
+    if (buzzerState.status === 'INITIALIZED' || buzzerState.status === 'IDLE') {
       this.buzzerService.startBuzzer(sessionId);
     }
 

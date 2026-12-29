@@ -9,6 +9,7 @@ import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/
 import { useSession } from '@/components/session-provider';
 import { useSocket } from '@/components/socket-provider';
 import { Button } from '@/components/ui/button';
+import { useLongPressKey } from '@/lib/use-long-press-key';
 import { AlertTriangle, Bell, CheckCircle2, Loader2, Truck } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -108,6 +109,38 @@ export default function WarehousePage() {
     }
   }, [activeSessionId, apiUrl]);
 
+  const { isHolding: isHoldingReportKey } = useLongPressKey({
+    code: 'KeyR',
+    disabled: !activeSessionId || isReportingAndon,
+    onLongPress: handleAndonCall,
+  });
+
+  // Spacebar triggers "Kirim Material" on the top actionable alert
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!activeSessionId || alerts.length === 0 || isFulfilling !== null) return;
+      event.preventDefault();
+      handleFulfillRequest(alerts[0].id);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeSessionId, alerts, isFulfilling, handleFulfillRequest]);
+
   useEffect(() => {
     if (activeSessionId && socket) {
       setIsLoading(true);
@@ -152,8 +185,8 @@ export default function WarehousePage() {
           <FrameDescription className="text-xl font-light">Tinjauan Stok Material & Peringatan</FrameDescription>
         </div>
         <div className="flex items-center gap-3">
-          <Button variant="destructive" onClick={handleAndonCall} disabled={isReportingAndon}>
-            <Bell className="mr-2 h-4 w-4" /> Panggil Bantuan
+          <Button variant="destructive" onClick={handleAndonCall} disabled={isReportingAndon} title="Tahan tombol R untuk memanggil bantuan">
+            <Bell className="mr-2 h-4 w-4" /> {isHoldingReportKey ? 'Menahan R...' : 'Panggil Bantuan'}
           </Button>
           <GlobalStatusBar />
         </div>
@@ -203,7 +236,7 @@ export default function WarehousePage() {
                         <p className="font-mono text-xs text-muted-foreground">Qty Diminta: {alert.qty_diminta}</p>
                         <Button className="mt-4 w-full" size="sm" onClick={() => handleFulfillRequest(alert.id)} disabled={isBeingFulfilled}>
                           {isBeingFulfilled ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Truck className="mr-2 h-4 w-4" />}
-                          Kirim Material
+                          Kirim Material (Spasi)
                         </Button>
                       </div>
                     );
