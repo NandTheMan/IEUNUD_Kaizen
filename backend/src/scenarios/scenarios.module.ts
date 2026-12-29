@@ -6,6 +6,7 @@ import { ScenariosService } from './scenarios.service';
 @Module({
   imports: [PrismaModule],
   providers: [ScenariosService],
-  controllers: [ScenariosController]
+  controllers: [ScenariosController],
+  exports: [ScenariosService],
 })
 export class ScenariosModule {}

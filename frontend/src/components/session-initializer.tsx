@@ -17,7 +17,8 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, Settings2 } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
 interface SkenarioGame {
@@ -96,7 +97,7 @@ export function SessionInitializer({ onSessionStart }: SessionInitializerProps) 
           <Skeleton className="h-9 w-full" />
         ) : scenarios.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Tidak ada skenario tersedia. Periksa backend Anda.
+            Belum ada skenario tersedia. Silakan buka halaman Setup Konfigurasi untuk membuat atau memuat preset default.
           </p>
         ) : (
           <Select onValueChange={setSelectedScenario} value={selectedScenario}>
@@ -123,6 +124,13 @@ export function SessionInitializer({ onSessionStart }: SessionInitializerProps) 
         >
           {isStarting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {isStarting ? 'Memulai...' : 'Mulai Sesi'}
+        </Button>
+
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/setup">
+            <Settings2 className="mr-1.5 h-3.5 w-3.5" />
+            Atur Konfigurasi / Workstation
+          </Link>
         </Button>
 
         {error && (

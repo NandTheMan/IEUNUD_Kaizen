@@ -121,21 +121,29 @@ export default function ShippingPage() {
     }
   }, [activeSessionId, isLoadingSession, router, fetchBoardData, socket]);
 
-  const { heijunkaQueue, finishedGoods } = useMemo(() => {
+  const { heijunkaQueue, finishedGoods, finalWsId } = useMemo(() => {
     const allQueue = boardData?.heijunkaQueue ?? [];
     const shippableQueue: HeijunkaQueueItem[] = allQueue
       .filter((q: HeijunkaQueueItem) => q.status === 'QUEUED' || q.status === 'RELEASED')
       .sort((a: HeijunkaQueueItem, b: HeijunkaQueueItem) => a.sequence - b.sequence);
 
-      console.log("allque:", allQueue)
-      console.log("shippable:", shippableQueue)
-
-    // 👇 ADD THE QUESTION MARK BEFORE .filter 👇
-    const goods = boardData?.items?.filter(
-      (i: ProductionItem) => i.id_workstation === 'WS4' && i.status === 'DONE'
+    const productionStations = (boardData?.workstations ?? []).filter(
+      (ws: { id: string; tipe?: string }) => ws.tipe !== 'LOGISTICS'
     );
-    
-    return { heijunkaQueue: shippableQueue, finishedGoods: goods ?? [] };
+    const resolvedFinalWsId =
+      productionStations.length > 0
+        ? productionStations[productionStations.length - 1].id
+        : 'WS4';
+
+    const goods = boardData?.items?.filter(
+      (i: ProductionItem) => i.id_workstation === resolvedFinalWsId && i.status === 'DONE'
+    );
+
+    return {
+      heijunkaQueue: shippableQueue,
+      finishedGoods: goods ?? [],
+      finalWsId: resolvedFinalWsId,
+    };
   }, [boardData]);
 
   const nextOrderToShip = heijunkaQueue[0] ?? null;
@@ -244,7 +252,7 @@ export default function ShippingPage() {
         <Frame stacked>
           <FrameHeader>
             <FrameTitle className="flex items-center gap-2">
-              <PackageCheck className="h-5 w-5" /> Produk Jadi di WS4
+              <PackageCheck className="h-5 w-5" /> Produk Jadi di {finalWsId}
             </FrameTitle>
             <FrameDescription>Produk siap untuk dikirim.</FrameDescription>
           </FrameHeader>
