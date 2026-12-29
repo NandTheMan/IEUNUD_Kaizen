@@ -1,12 +1,23 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { Response } from 'express';
+import { BuzzerService } from '../buzzer/buzzer.service';
 import { EventsGateway } from '../events/events.gateway';
 import { PrismaService } from '../prisma/prisma.service'; // Assuming you have a PrismaService
 
 @Injectable()
 export class SessionsService {
-  constructor(private prisma: PrismaService, private eventsGateway: EventsGateway) {}
+  constructor(
+    private prisma: PrismaService,
+    private eventsGateway: EventsGateway,
+    private buzzerService: BuzzerService,
+  ) {
+    // Register the auto-end callback: when the final buzzer fires and autoEndOnFinalBuzzer
+    // is true, the BuzzerService will call this to stop the active session.
+    this.buzzerService.registerOnFinalBuzzerCallback(async (sessionId) => {
+      await this.stopActive();
+    });
+  }
 
   async create(skenarioId: number) {
     // 1. Ensure the scenario exists
@@ -39,8 +50,15 @@ export class SessionsService {
     const newSession = await this.create(skenarioId);
 
     await this.prisma.$transaction(async (tx) => {
-      // 2. Initialize virtual material stock PER WORKSTATION for the session.
-      const workstations = await tx.workstation.findMany();
+      // 2. Initialize virtual material stock PER WORKSTATION for the scenario's workstations.
+      const scenarioWorkstations = await tx.skenarioWorkstation.findMany({
+        where: { id_skenario: skenarioId },
+        include: { workstation: true },
+      });
+      const workstations = scenarioWorkstations
+        .map((sw) => sw.workstation)
+        .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+
       for (const ws of workstations) {
         // Find all steps for this workstation in the scenario
         const steps = await tx.skenarioLangkahKerja.findMany({
@@ -72,37 +90,62 @@ export class SessionsService {
         }
       }
 
-      // 3. Hardcode the initial product-in-progress and pull signal stock for a predictable start state.
-      const safetyStockToInsert = [
-          // WS1 has finished generic parts, ready for WS2
-          { id_sesi: newSession.id, id_produk: 99, kode_produk: 'GEN-001', id_workstation: 'WS1', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 99, kode_produk: 'GEN-002', id_workstation: 'WS1', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          
-          // WS2 has finished rolling chassis, ready for WS3
-          { id_sesi: newSession.id, id_produk: 99, kode_produk: 'GEN-003', id_workstation: 'WS2', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 99, kode_produk: 'GEN-004', id_workstation: 'WS2', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          
-          // WS3 has 2 of each finished product, ready for WS4
-          { id_sesi: newSession.id, id_produk: 1, kode_produk: 'F/A-001-001', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 1, kode_produk: 'F/A-001-002', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 2, kode_produk: 'A-002-001', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 2, kode_produk: 'A-002-002', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 3, kode_produk: 'F/A-003-001', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 3, kode_produk: 'F/A-003-002', id_workstation: 'WS3', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
+      // 3. Populate initial finished WIP / supermarket stock from SkenarioWorkstationProduk.
+      const wsProductTargets = await tx.skenarioWorkstationProduk.findMany({
+        where: { id_skenario: skenarioId },
+        include: { produk: true },
+        orderBy: [{ id_workstation: 'asc' }, { id_produk: 'asc' }],
+      });
+      wsProductTargets.sort(
+        (a, b) =>
+          a.id_workstation.localeCompare(b.id_workstation, undefined, { numeric: true }) ||
+          a.id_produk - b.id_produk,
+      );
 
-          // WS4 also has 2 of each finished product, representing the final supermarket stock
-          { id_sesi: newSession.id, id_produk: 1, kode_produk: 'F/A-001-003', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 1, kode_produk: 'F/A-001-004', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 2, kode_produk: 'A-002-003', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 2, kode_produk: 'A-002-004', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          { id_sesi: newSession.id, id_produk: 3, kode_produk: 'F/A-003-003', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-          // { id_sesi: newSession.id, id_produk: 3, kode_produk: 'F/A-003-004', id_workstation: 'WS4', status: 'DONE', langkah_sekarang: 1, waktu_mulai: new Date(), waktu_selesai: new Date() },
-      ];
-      await tx.logSiklusKanban.createMany({ data: safetyStockToInsert });
+      const prefixCounters = new Map<string, number>();
+      const now = new Date();
+      const safetyStockToInsert: Array<{
+        id_sesi: number;
+        id_produk: number;
+        kode_produk: string;
+        id_workstation: string;
+        status: string;
+        langkah_sekarang: number;
+        waktu_mulai: Date;
+        waktu_selesai: Date;
+      }> = [];
+
+      for (const target of wsProductTargets) {
+        const count = Math.max(target.safety_stock ?? 0, 0);
+        const prefix =
+          target.produk.kode_produk === 'GENERIC' ? 'GEN' : target.produk.kode_produk;
+
+        for (let i = 0; i < count; i++) {
+          const nextNum = (prefixCounters.get(prefix) ?? 0) + 1;
+          prefixCounters.set(prefix, nextNum);
+          safetyStockToInsert.push({
+            id_sesi: newSession.id,
+            id_produk: target.id_produk,
+            kode_produk: `${prefix}-${String(nextNum).padStart(3, '0')}`,
+            id_workstation: target.id_workstation,
+            status: 'DONE',
+            langkah_sekarang: 1,
+            waktu_mulai: now,
+            waktu_selesai: now,
+          });
+        }
+      }
+
+      if (safetyStockToInsert.length > 0) {
+        await tx.logSiklusKanban.createMany({ data: safetyStockToInsert });
+      }
     });
 
     // Also broadcast an update so dashboards refresh
     this.eventsGateway.broadcastKanbanUpdate();
+
+    // Arm the buzzer at Buzzer 0 — ready state, waiting for PPIC to place the first order
+    this.buzzerService.initBuzzer(newSession.id);
 
     return {
         ...newSession,
@@ -129,6 +172,9 @@ export class SessionsService {
       throw new NotFoundException('No active session to stop.');
     }
 
+    // Stop any running buzzer timers for this session before marking the session complete
+    this.buzzerService.stopBuzzer(activeSession.id);
+
     const updatedSession = await this.prisma.sesiPraktikum.update({
       where: { id: activeSession.id },
       data: {
@@ -143,6 +189,30 @@ export class SessionsService {
     return updatedSession;
   }
 
+  // ─── Buzzer delegation helpers (called by controller) ─────────────────────
+
+  getBuzzerState(sessionId: number) {
+    return this.buzzerService.getBuzzerState(sessionId);
+  }
+
+  startBuzzer(sessionId: number) {
+    return this.buzzerService.startBuzzer(sessionId);
+  }
+
+  pauseBuzzer(sessionId: number) {
+    return this.buzzerService.pauseBuzzer(sessionId);
+  }
+
+  resumeBuzzer(sessionId: number) {
+    return this.buzzerService.resumeBuzzer(sessionId);
+  }
+
+  resetBuzzer(sessionId: number) {
+    return this.buzzerService.resetBuzzer(sessionId);
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+
   async getKanbanBoardState(sessionId: number) {
     // 1. Get the session to find which scenario it's running
     const session = await this.prisma.sesiPraktikum.findUniqueOrThrow({
@@ -150,11 +220,14 @@ export class SessionsService {
       include: { skenario: true }
     });
 
-    // 2. Fetch Workstations for this scenario
+    // 2. Fetch Workstations for this scenario (sorted naturally)
     const workstationsData = await this.prisma.skenarioWorkstation.findMany({
       where: { id_skenario: session.id_skenario },
       include: { workstation: true },
     });
+    workstationsData.sort((a, b) =>
+      a.id_workstation.localeCompare(b.id_workstation, undefined, { numeric: true }),
+    );
 
     // Map to your frontend's ProductionWorkstation format
     const workstations = workstationsData.map(sw => ({
@@ -500,10 +573,37 @@ export class SessionsService {
     });
 
     this.eventsGateway.broadcastKanbanUpdate();
+
+    // Kick off Buzzer 1 when the PPIC places the first order (idempotent — ignored if already RUNNING)
+    const buzzerState = this.buzzerService.getBuzzerState(sessionId);
+    if (buzzerState.status === 'INITIALIZED') {
+      this.buzzerService.startBuzzer(sessionId);
+    }
+
     return result;
   }
 
   async shipOrder(sessionId: number, logSiklusId: number, heijunkaId: number) {
+    const session = await this.prisma.sesiPraktikum.findUniqueOrThrow({
+      where: { id: sessionId },
+    });
+    const scenarioStations = await this.prisma.skenarioWorkstation.findMany({
+      where: {
+        id_skenario: session.id_skenario,
+        workstation: { tipe: { not: 'LOGISTICS' } },
+      },
+      include: { workstation: true },
+    });
+    scenarioStations.sort((a, b) =>
+      a.id_workstation.localeCompare(b.id_workstation, undefined, { numeric: true }),
+    );
+    const finalWsId =
+      scenarioStations[scenarioStations.length - 1]?.id_workstation ?? 'WS4';
+    const prevWsId =
+      scenarioStations.length >= 2
+        ? scenarioStations[scenarioStations.length - 2].id_workstation
+        : null;
+
     const result = await this.prisma.$transaction(async (tx) => {
       // 1. Get both records to validate them
       const finishedGood = await tx.logSiklusKanban.findUniqueOrThrow({
@@ -515,8 +615,8 @@ export class SessionsService {
       if (finishedGood.id_sesi !== sessionId || order.id_sesi !== sessionId) {
         throw new BadRequestException('Item or order does not belong to this session.');
       }
-      if (finishedGood.status !== 'DONE' || finishedGood.id_workstation !== 'WS4') {
-        throw new BadRequestException('Item is not a finished good at the final workstation.');
+      if (finishedGood.status !== 'DONE' || finishedGood.id_workstation !== finalWsId) {
+        throw new BadRequestException(`Item is not a finished good at the final workstation (${finalWsId}).`);
       }
       // An order can be shipped as long as it's not already shipped or cancelled
       if (order.status === 'SHIPPED') {
@@ -553,7 +653,7 @@ export class SessionsService {
         id_sesi: sessionId,
         id_produk: result.shippedProductId, // The product that was shipped
         kode_produk: 'PULL-SIGNAL',
-        id_workstation: 'WS4',
+        id_workstation: finalWsId,
         status: 'QUEUE',
         waktu_mulai: new Date(),
       }
@@ -561,16 +661,29 @@ export class SessionsService {
 
     this.eventsGateway.broadcastKanbanUpdate();
     // Notify the UI for a better user experience
-    this.eventsGateway.notifyWorkstation('WS4', { title: 'Sinyal Tarikan Diterima!', message: 'Satu unit telah dikirim. Anda diotorisasi untuk menarik pekerjaan baru dari WS3.' });
+    this.eventsGateway.notifyWorkstation(finalWsId, {
+      title: 'Sinyal Tarikan Diterima!',
+      message: prevWsId
+        ? `Satu unit telah dikirim. Anda diotorisasi untuk menarik pekerjaan baru dari ${prevWsId}.`
+        : 'Satu unit telah dikirim. Anda diotorisasi untuk memulai pekerjaan baru.',
+    });
     return { success: result.success, message: result.message };
   }
 
   async reportAndon(sessionId: number, wsId: string, message?: string) {
+    if (wsId === 'WH') {
+      await this.prisma.workstation.upsert({
+        where: { id: 'WH' },
+        update: {},
+        create: { id: 'WH', nama_ws: 'Gudang (Warehouse)', tipe: 'LOGISTICS' },
+      });
+    }
+
     const andonLog = await this.prisma.logAndon.create({
       data: {
         id_sesi: sessionId,
         id_workstation: wsId,
-        jenis_gangguan: message || `Bantuan dibutuhkan di ${wsId}`,
+        jenis_gangguan: message || (wsId === 'WH' ? 'Bantuan / kendala di Gudang (Warehouse)' : `Bantuan dibutuhkan di ${wsId}`),
         waktu_lapor: new Date(),
       },
     });
@@ -658,10 +771,22 @@ export class SessionsService {
     const pacemakerId = pacemaker?.id_workstation ?? null;
 
     // Exclude LOGISTICS stations — they supply material, they don't "produce"
-    const workstations = await this.prisma.workstation.findMany({
-      where: { tipe: { not: 'LOGISTICS' } },
-      orderBy: { id: 'asc' },
+    const scenarioWorkstations = await this.prisma.skenarioWorkstation.findMany({
+      where: {
+        id_skenario: session.id_skenario,
+        workstation: { tipe: { not: 'LOGISTICS' } },
+      },
+      include: { workstation: true },
     });
+    const workstations =
+      scenarioWorkstations.length > 0
+        ? scenarioWorkstations
+            .map((sw) => sw.workstation)
+            .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+        : await this.prisma.workstation.findMany({
+            where: { tipe: { not: 'LOGISTICS' } },
+            orderBy: { id: 'asc' },
+          });
 
     const completedCycles = await this.prisma.logSiklusKanban.findMany({
       where: { id_sesi: sessionId, waktu_selesai: { not: null } },
@@ -745,9 +870,18 @@ export class SessionsService {
 
     if (!session) throw new NotFoundException('Session not found');
 
-    const workstations = await this.prisma.workstation.findMany({
-      orderBy: { id: 'asc' }
+    const scenarioWorkstations = await this.prisma.skenarioWorkstation.findMany({
+      where: { id_skenario: session.id_skenario },
+      include: { workstation: true },
     });
+    const workstations =
+      scenarioWorkstations.length > 0
+        ? scenarioWorkstations
+            .map((sw) => sw.workstation)
+            .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+        : await this.prisma.workstation.findMany({
+            orderBy: { id: 'asc' },
+          });
 
     // Calculate Duration
     const endTime = session.waktu_selesai ? session.waktu_selesai.getTime() : Date.now();
@@ -1239,22 +1373,38 @@ export class SessionsService {
     }
 
     const productToBuildId = pendingVisualQueue.id_produk;
-    const wsNumber = parseInt(wsId.replace('WS', ''));
+    const scenarioStations = await tx.skenarioWorkstation.findMany({
+      where: {
+        id_skenario: session.id_skenario,
+        workstation: { tipe: { not: 'LOGISTICS' } },
+      },
+      include: { workstation: true },
+    });
+    scenarioStations.sort((a, b) =>
+      a.id_workstation.localeCompare(b.id_workstation, undefined, { numeric: true }),
+    );
+    const wsIndex = scenarioStations.findIndex((s) => s.id_workstation === wsId);
+    if (wsIndex === -1) {
+      throw new BadRequestException(`Workstation ${wsId} tidak terdaftar pada skenario sesi ini.`);
+    }
 
-    // If this is the first station, it creates a part from raw materials.
-    if (wsNumber === 1) {
-      if (productToBuildId !== 99) {
-        throw new Error(`WS1 received a pull signal for a non-generic part (ID: ${productToBuildId})`);
-      }
+    // If this is the first station in the line, it creates a part from raw materials.
+    if (wsIndex === 0) {
       // Consume the queue ticket
       await tx.logSiklusKanban.delete({ where: { id: pendingVisualQueue.id } });
 
-      // Create the new WIP item. It's just a generic part.
+      const firstProductInfo = await tx.produk.findUniqueOrThrow({
+        where: { id: productToBuildId },
+      });
+      const firstPrefix =
+        firstProductInfo.kode_produk === 'GENERIC' ? 'GEN' : firstProductInfo.kode_produk;
+
+      // Create the new WIP item.
       activeWip = await tx.logSiklusKanban.create({
         data: {
           id_sesi: sessionId,
-          id_produk: 99, // Generic part
-          kode_produk: `GEN-${String(Date.now()).slice(-6)}`, // Simple unique code
+          id_produk: productToBuildId,
+          kode_produk: `${firstPrefix}-${String(Date.now()).slice(-6)}`,
           id_workstation: wsId,
           status: 'WIP',
           langkah_sekarang: 1,
@@ -1262,13 +1412,22 @@ export class SessionsService {
         },
         include: { produk: true },
       });
-    } else { // Logic for WS2, WS3, WS4
-      const previousWsId = `WS${wsNumber - 1}`;
+    } else { // Logic for downstream workstations (WS2..WSn)
+      const previousWsId = scenarioStations[wsIndex - 1].id_workstation;
 
       // Determine what product is needed from upstream.
-      // WS3 is the transformation station; it needs a generic part (99) to make a specific car.
-      // Other stations (WS2, WS4) need the same part they are being asked to build.
-      const upstreamProductId = (wsId === 'WS3') ? 99 : productToBuildId;
+      const prevStationProducts = await tx.skenarioWorkstationProduk.findMany({
+        where: { id_skenario: session.id_skenario, id_workstation: previousWsId },
+        include: { produk: true },
+      });
+      const hasDirectMatch = prevStationProducts.some((p) => p.id_produk === productToBuildId);
+      const genericUpstream = prevStationProducts.find(
+        (p) => p.produk.kode_produk === 'GENERIC' || p.id_produk === 99,
+      );
+      const upstreamProductId = hasDirectMatch
+        ? productToBuildId
+        : (genericUpstream?.id_produk ??
+           (prevStationProducts.length === 1 ? prevStationProducts[0].id_produk : productToBuildId));
 
       const availableStock = await tx.logSiklusKanban.findFirst({
         where: { id_sesi: sessionId, id_workstation: previousWsId, status: 'DONE', id_produk: upstreamProductId },
@@ -1284,7 +1443,7 @@ export class SessionsService {
 
       // Generate a new, more specific product code if transformation is happening
       let finalProductKode = availableStock.kode_produk;
-      if (wsId === 'WS3') {
+      if (upstreamProductId !== productToBuildId) {
         const productInfo = await tx.produk.findUniqueOrThrow({ where: { id: productToBuildId } });
         finalProductKode = `${productInfo.kode_produk}-${String(Date.now()).slice(-5)}`;
       }
