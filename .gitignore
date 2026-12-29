@@ -4,3 +4,5 @@ dist/
 .next/
 .env
 postgres_data/
+.pnpm-store/
+*.tsbuildinfo

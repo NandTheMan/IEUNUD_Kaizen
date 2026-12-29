@@ -7,6 +7,7 @@ import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/
 import { useSession } from '@/components/session-provider';
 import { useSocket } from '@/components/socket-provider';
 import { Button } from '@/components/ui/button';
+import { useLongPressKey } from '@/lib/use-long-press-key';
 import { cn } from '@/lib/utils';
 import { AlertCircle, Bell, Loader2 } from 'lucide-react';
 import { useParams, useRouter } from 'next/navigation';
@@ -264,10 +265,26 @@ export default function WorkstationPage() {
     }
   }, [activeSessionId, wsId, apiUrl, isLoading, isIdle, fetchBoardData]);
 
+  const { isHolding: isHoldingReportKey } = useLongPressKey({
+    code: 'KeyR',
+    disabled: !activeSessionId || isLoading,
+    onLongPress: handleAndonCall,
+  });
+
   // Listen for spacebar to trigger the action
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isLoading) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (event.code === 'Space') {
         event.preventDefault();
         handleToggle();
@@ -363,8 +380,8 @@ export default function WorkstationPage() {
               <FrameTitle>Stasiun Kerja: {wsId}</FrameTitle>
               {currentWs && <FrameDescription>{currentWs.nama_ws}</FrameDescription>}
             </div>
-            <Button variant="destructive" onClick={handleAndonCall} disabled={isLoading}>
-              <Bell className="mr-2 h-4 w-4" /> Panggil Bantuan
+            <Button variant="destructive" onClick={handleAndonCall} disabled={isLoading} title="Tahan tombol R untuk memanggil bantuan">
+              <Bell className="mr-2 h-4 w-4" /> {isHoldingReportKey ? 'Menahan R...' : 'Panggil Bantuan'}
             </Button>
           </FrameHeader>
           <FramePanel className="flex flex-1 flex-col p-0">

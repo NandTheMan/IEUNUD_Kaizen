@@ -1,7 +1,7 @@
 'use client';
 
 import { cn } from '@/lib/utils';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from './session-provider';
 import { useSocket } from './socket-provider';
 
@@ -13,6 +13,11 @@ interface BuzzerState {
   remainingSecondsInCurrentBuzzer: number;
 }
 
+interface SyncedBuzzerState {
+  data: BuzzerState;
+  syncedAt: number;
+}
+
 interface BuzzerTrackerProps {
   className?: string;
 }
@@ -22,9 +27,12 @@ export function BuzzerTracker({ className }: BuzzerTrackerProps) {
   const { socket } = useSocket();
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
-  const [state, setState] = useState<BuzzerState | null>(null);
+  const [synced, setSynced] = useState<SyncedBuzzerState | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [ticked, setTicked] = useState(false);
   const tickTimeout = useRef<NodeJS.Timeout | null>(null);
+
+  const state = activeSessionId ? (synced?.data ?? null) : null;
 
   const triggerTick = () => {
     setTicked(true);
@@ -32,39 +40,63 @@ export function BuzzerTracker({ className }: BuzzerTrackerProps) {
     tickTimeout.current = setTimeout(() => setTicked(false), 500);
   };
 
-  useEffect(() => {
+  const fetchBuzzerState = useCallback(() => {
     if (!activeSessionId) return;
     fetch(`${apiUrl}/sessions/${activeSessionId}/buzzer`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setState(data);
+      .then((data: BuzzerState | null) => {
+        if (data) {
+          const ts = Date.now();
+          setSynced({ data, syncedAt: ts });
+          setNow(ts);
+        }
       })
       .catch(() => {});
   }, [activeSessionId, apiUrl]);
 
   useEffect(() => {
+    fetchBuzzerState();
+  }, [fetchBuzzerState]);
+
+  useEffect(() => {
     if (!socket) return;
 
-    const onUpdate = (data: BuzzerState) => setState(data);
+    const applyUpdate = (data: BuzzerState) => {
+      const ts = Date.now();
+      setSynced({ data, syncedAt: ts });
+      setNow(ts);
+    };
+
+    const onUpdate = (data: BuzzerState) => applyUpdate(data);
     const onTick = (data: BuzzerState) => {
-      setState(data);
+      applyUpdate(data);
       triggerTick();
     };
     const onCompleted = (data: BuzzerState) => {
-      setState(data);
+      applyUpdate(data);
       triggerTick();
     };
 
+    socket.on('connect', fetchBuzzerState);
     socket.on('buzzer_updated', onUpdate);
     socket.on('buzzer_tick', onTick);
     socket.on('buzzer_completed', onCompleted);
 
     return () => {
+      socket.off('connect', fetchBuzzerState);
       socket.off('buzzer_updated', onUpdate);
       socket.off('buzzer_tick', onTick);
       socket.off('buzzer_completed', onCompleted);
     };
-  }, [socket]);
+  }, [socket, fetchBuzzerState]);
+
+  useEffect(() => {
+    if (state?.status !== 'RUNNING') return;
+    const id = setInterval(() => {
+      setNow(Date.now());
+    }, 250);
+    return () => clearInterval(id);
+  }, [state?.status]);
 
   useEffect(
     () => () => {
@@ -92,8 +124,12 @@ export function BuzzerTracker({ className }: BuzzerTrackerProps) {
   // Guard against a 0/undefined interval producing NaN or a stuck 0% width,
   // and clamp so a stale/late payload can never push the bar past 0–100.
   const safeInterval = state ? Math.max(state.intervalSeconds, 1) : 1;
+  const elapsedSinceSyncMs = isRunning && synced ? Math.max(0, now - synced.syncedAt) : 0;
+  const remainingMs = state
+    ? Math.max(0, state.remainingSecondsInCurrentBuzzer * 1000 - elapsedSinceSyncMs)
+    : 0;
   const remainingPct = state
-    ? Math.min(100, Math.max(0, (state.remainingSecondsInCurrentBuzzer / safeInterval) * 100))
+    ? Math.min(100, Math.max(0, (remainingMs / (safeInterval * 1000)) * 100))
     : 0;
 
   return (
@@ -162,7 +198,9 @@ export function BuzzerTracker({ className }: BuzzerTrackerProps) {
               'h-full rounded-full bg-primary ease-linear motion-reduce:transition-none',
               isPaused
                 ? 'transition-none bg-muted-foreground/40'
-                : 'transition-[width] duration-1000'
+                : ticked
+                ? 'transition-none'
+                : 'transition-[width] duration-300'
             )}
             style={{ width: `${remainingPct}%` }}
           />
